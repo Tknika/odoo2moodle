@@ -53,4 +53,12 @@ mobile = "mobile"
 
 [moodle]
 url = "https://<servidor-moodle>"
+verify_tls = true
 course_visible = true              # visible al crearlo (false = oculto)
+
+# ID de cada rol en Moodle (Administración del sitio → Usuarios → Permisos →
+# Definir roles). Estos son los de una instalación estándar.
+[moodle.roles]
+gestor = 1                         # manager
+profesor = 3                       # editingteacher (profesor con permiso de edición)
+alumno = 5                         # student

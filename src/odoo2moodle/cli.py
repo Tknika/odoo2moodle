@@ -1,5 +1,4 @@
-"""CLI: odoo2moodle {credentials,search,export} (+ discover, de mantenimiento).
-`sync` y `run` (Moodle) se añadirán cuando esté el token."""
+"""CLI: odoo2moodle {credentials,search,export,sync,run} (+ discover, de mantenimiento)"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +7,9 @@ from pathlib import Path
 
 from . import credentials
 from .config import load_config
-from .exporter import export_edition
+from .exporter import COURSE_NAME, CSV_NAME, export_edition, read_csv
+from .models import CourseInfo
+from .syncer import EmailPolicy, Syncer, write_report
 
 PROJECT_ROOT = Path.cwd()
 
@@ -17,6 +18,14 @@ def _odoo(cfg):
     from .odoo_client import OdooClient
     o = cfg.odoo
     return OdooClient(o["url"], o.get("db", ""), o["username"], credentials.get_secret("odoo_password"))
+
+
+def _moodle(cfg):
+    from .moodle_client import MoodleClient
+    m = cfg.moodle
+    if not m.get("url") or "<" in m["url"]:
+        raise ValueError("Falta [moodle] url en config.toml")
+    return MoodleClient(m["url"], credentials.get_secret("moodle_token"), m.get("verify_tls", True))
 
 
 def cmd_search(args, cfg):
@@ -73,11 +82,42 @@ def cmd_export(args, cfg):
     return csv_path, course
 
 
+def cmd_sync(args, cfg, folder: Path | None = None):
+    folder = folder or Path(args.folder)
+    if folder.is_file():
+        folder = folder.parent
+    course_path, csv_path = folder / COURSE_NAME, folder / CSV_NAME
+    if not course_path.exists() or not csv_path.exists():
+        raise LookupError(f"En '{folder}' no están {COURSE_NAME} y {CSV_NAME}: ejecuta antes `export`")
+    course, people = CourseInfo.load(course_path), read_csv(csv_path)
+    print(f"Sincronizando '{course.name}' ({len(people)} filas en {CSV_NAME})"
+          + (" [DRY-RUN: no se modifica nada]" if args.dry_run else ""))
+    syncer = Syncer(_moodle(cfg), cfg.moodle, dry_run=args.dry_run, assume_yes=args.yes,
+                    email_policy=EmailPolicy(args.on_email_mismatch))
+    result = syncer.sync(course, people, args.category)
+    if not result.applied:
+        return 0
+    course.moodle_course_id, course.moodle_category_id = result.course_id, result.category_id
+    course.save(course_path)
+    print(f"\nInforme: {write_report(result, folder)}")
+    print(f"Curso: {result.course_url}")
+    print(f"{'✔' if result.ok else '✘'} Matriculados en Moodle: {result.enrolled} | esperados: {result.expected}")
+    for m in result.role_mismatches:
+        print(f"  ✘ {m}")
+    return 0 if result.ok else 2
+
+
+def cmd_run(args, cfg):
+    csv_path, _ = cmd_export(args, cfg)
+    print()
+    return cmd_sync(args, cfg, csv_path.parent)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="odoo2moodle")
     p.add_argument("-c", "--config", default="config.toml")
     # `discover` existe pero no se anuncia: es una herramienta de mantenimiento (ver README)
-    sub = p.add_subparsers(dest="cmd", required=True, metavar="{credentials,search,export}")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="{credentials,search,export,sync,run}")
 
     c = sub.add_parser("credentials", help="Guardar secretos en el llavero del sistema")
     c.add_argument("which", nargs="?", choices=["odoo", "moodle"], help="solo uno de los dos")
@@ -90,8 +130,20 @@ def main(argv=None):
     export_opts.add_argument("--state", help="Estado(s) de la solicitud a exportar, separados por comas "
                                              "(por defecto el de config.toml, 'done'). Ej.: --state draft")
 
+    sync_opts = argparse.ArgumentParser(add_help=False)
+    sync_opts.add_argument("--category", type=int, help="ID de la categoría de Moodle (si no, se elige de una lista)")
+    sync_opts.add_argument("--dry-run", action="store_true", help="Enseña el plan sin modificar Moodle")
+    sync_opts.add_argument("--yes", action="store_true",
+                           help="No preguntar (para automatizar). Solo reutiliza un curso con el nº ID de la edición")
+    sync_opts.add_argument("--on-email-mismatch", choices=[e.value for e in EmailPolicy], default="overwrite",
+                           help="Si el email de Moodle no coincide con el de Odoo (por defecto: overwrite)")
+
     e = sub.add_parser("export", parents=[export_opts], help="Odoo -> carpeta/{curso.json,personas.csv}")
     e.add_argument("edition", help="ID (el número id= de la URL de Odoo) o nombre exacto de la edición")
+    s = sub.add_parser("sync", parents=[sync_opts], help="carpeta del curso -> Moodle")
+    s.add_argument("folder", help="Carpeta del curso (la que crea export)")
+    r = sub.add_parser("run", parents=[sync_opts, export_opts], help="export + sync")
+    r.add_argument("edition")
 
     args = p.parse_args(argv)
     if args.cmd == "credentials":
@@ -101,7 +153,8 @@ def main(argv=None):
     except FileNotFoundError as e:
         print(f"✘ {e}", file=sys.stderr)
         return 1
-    handler = {"search": cmd_search, "discover": cmd_discover, "export": cmd_export}[args.cmd]
+    handler = {"search": cmd_search, "discover": cmd_discover, "export": cmd_export,
+               "sync": cmd_sync, "run": cmd_run}[args.cmd]
     try:
         rc = handler(args, cfg)
     except (LookupError, ValueError, PermissionError, RuntimeError) as e:
