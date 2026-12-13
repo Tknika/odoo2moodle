@@ -146,12 +146,29 @@ def test_users_with_other_roles_are_left_alone():
     assert (100, 6) in m.enrol_roles
 
 
-def test_existing_course_needs_confirmation():
+def test_existing_course_goes_straight_to_plan():
     m = FakeMoodle()
     m.courses.append({"id": 100, "idnumber": "27_001XY", "shortname": COURSE.name, "fullname": COURSE.name})
+    questions = []
+    r = syncer(m, confirm=lambda q: questions.append(q) or False).sync(COURSE, PEOPLE)
+    assert questions == ["\n¿Aplicar estos cambios?"]  # una sola pregunta, con el plan delante
+    assert not r.applied and m.calls == []
+
+
+def test_same_shortname_other_idnumber_asks_first():
+    m = FakeMoodle()
+    m.courses.append({"id": 100, "idnumber": "OTRO", "shortname": COURSE.name, "fullname": COURSE.name})
     with pytest.raises(LookupError, match="Cancelado"):
         syncer(m, confirm=lambda q: False).sync(COURSE, PEOPLE)
     assert m.calls == []
+
+
+def test_multilang_category_names():
+    m = FakeMoodle()
+    m.cats[0]["name"] = "{mlang eu}Ikerketa{mlang}{mlang other}Investigación{mlang}"
+    seen = {}
+    syncer(m, choose=lambda options, header: seen.setdefault("o", options)[1][0]).sync(COURSE, PEOPLE[:1])
+    assert [p for _, p in seen["o"]] == ["Investigación", "Investigación / Cloud"]
 
 
 def test_same_shortname_other_idnumber_not_reused_with_yes():

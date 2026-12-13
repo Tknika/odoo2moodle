@@ -17,18 +17,34 @@ Es idempotente: cada ejecución deja las matrículas del curso como dice Odoo.
 
 ## Uso
 
-    odoo2moodle search "<parte del nombre>"     # Odoo: ID de la edición y solicitudes por estado
+La forma más sencilla es el modo interactivo:
+
+    odoo2moodle
+
+Pregunta qué curso buscar, enseña las ediciones encontradas para elegir una
+por número, muestra lo que se va a descargar de Odoo (fechas, gestores,
+profesores y alumnos, avisos) y, si se confirma, lo guarda y prepara el plan
+de Moodle. Nada cambia en Moodle hasta responder «s» a «¿Aplicar estos
+cambios?». Ctrl+C sale en cualquier momento sin modificar nada.
+
+También por comandos:
+
+    odoo2moodle search "<parte del nombre>"     # Odoo: ID, código, inicio y solicitudes por estado
     odoo2moodle export <ID>                     # -> "<Nombre de la edición>/{curso.json,personas.csv}"
-    odoo2moodle sync "<Nombre de la edición>" --dry-run   # enseña el plan (y prueba la conexión)
-    odoo2moodle sync "<Nombre de la edición>"   # aplica el plan, tras confirmarlo
-    odoo2moodle run <ID>                        # export + sync
+    odoo2moodle sync "<Nombre de la edición>"   # SOLO enseña el plan (y prueba la conexión)
+    odoo2moodle sync "<Nombre de la edición>" --apply   # enseña el plan, pide confirmación y lo aplica
+    odoo2moodle run <ID> [--apply]              # export + sync
+
+Por precaución, `sync` y `run` no modifican Moodle salvo con `--apply`. Para
+automatizar sin preguntas: `run <ID> --apply --yes --category <ID>`.
 
 `<ID>` es el número que aparece en la URL de Odoo al abrir la edición
 (`...&id=<ID>&view_type=form&model=op.batch`).
 
 `sync` primero lee Moodle sin tocar nada y enseña un plan: si hay que crear el
 curso (y en qué categoría), qué usuarios se crean o actualizan, quién se
-matricula con qué rol y quién se desmatricula. Solo tras confirmarlo:
+matricula con qué rol y quién se desmatricula. Solo con `--apply` y tras
+confirmarlo:
 
 1. Crea los usuarios que faltan (usuario = DNI en minúsculas, autenticación
    manual). **Moodle genera la contraseña y se la envía por email.** A los que
@@ -47,7 +63,7 @@ matricula con qué rol y quién se desmatricula. Solo tras confirmarlo:
 Categoría: se buscan en Moodle las categorías cuyo nombre coincide con el
 "Área" de Odoo (en euskera o castellano) y se elige una de su rama de una
 lista. Con `--category <ID>` no se pregunta. La elección se guarda en
-`curso.json`. Para automatizar: `--yes --category <ID>`.
+`curso.json`.
 
 Ficheros en la carpeta de cada curso (permisos 600):
 

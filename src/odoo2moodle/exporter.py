@@ -47,6 +47,25 @@ def _wanted(fm: dict[str, str]) -> list[str]:
     return sorted({v for v in fm.values() if v})
 
 
+def find_editions(odoo: OdooClient, cfg: Config, text: str) -> list[dict]:
+    """Ediciones cuyo nombre contiene `text` (las más nuevas primero), con su
+    código, fecha de inicio y número de solicitudes por estado."""
+    o, b = cfg.odoo, {"code": "code", **cfg.odoo.get("batch", {})}
+    extra = [f for f in (b.get("code"), b.get("start_date")) if f]
+    editions = odoo.search_read(o["edition_model"], [("name", "ilike", text)], ["id", "name", *extra],
+                                order="id desc")
+    counts: dict[int, dict[str, int]] = {e["id"]: {} for e in editions}
+    if counts:
+        for r in odoo.search_read(o["admission_model"], [(o["edition_field"], "in", list(counts))],
+                                  [o["edition_field"], o["state_field"]]):
+            c = counts[r[o["edition_field"]][0]]
+            c[r[o["state_field"]]] = c.get(r[o["state_field"]], 0) + 1
+    return [{"id": e["id"], "name": e["name"],
+             "code": m2o_text(e.get(b.get("code"))) if b.get("code") else "",
+             "start_date": parse_date(m2o_text(e.get(b.get("start_date")))) if b.get("start_date") else "",
+             "counts": counts[e["id"]]} for e in editions]
+
+
 def fetch_students(odoo: OdooClient, cfg: Config, edition_id: int,
                    states: list[str] | None = None) -> list[Person]:
     domain = [
@@ -201,9 +220,10 @@ def diagnose_empty(odoo: OdooClient, cfg: Config, edition_id: int) -> None:
                 print(f"     {path}: {by_state([(path, '=', edition_id)]) or 'ninguna'}")
 
 
-def export_edition(odoo: OdooClient, cfg: Config, edition: str, base_dir: Path,
-                   states: list[str] | None = None) -> tuple[Path, CourseInfo, list[str], list[str]]:
-    """Devuelve (personas.csv, datos del curso, problemas, notas informativas)."""
+def fetch_edition(odoo: OdooClient, cfg: Config, edition: str, states: list[str] | None = None
+                  ) -> tuple[CourseInfo, list[Person], list[str], list[str]]:
+    """Lee la edición de Odoo sin escribir nada.
+    Devuelve (datos del curso, personas, problemas, notas informativas)."""
     edition_id, _ = resolve_edition(odoo, cfg, edition)
     course, batch_rec = fetch_course(odoo, cfg, edition_id)
     students = fetch_students(odoo, cfg, edition_id, states)
@@ -213,17 +233,33 @@ def export_edition(odoo: OdooClient, cfg: Config, edition: str, base_dir: Path,
     staff, problems = fetch_staff(odoo, cfg, batch_rec)
     people = staff + students
     _, notes = keep_highest_role(people)  # solo para avisar; personas.csv lo guarda todo
-    folder = base_dir / safe_folder_name(course.name)
-    csv_path = write_csv(people, folder)
-    course_path = folder / COURSE_NAME
-    if course_path.exists():  # conserva lo que ya decidió `sync` (categoría, curso)
-        old = CourseInfo.load(course_path)
-        course.moodle_category_id, course.moodle_course_id = old.moodle_category_id, old.moodle_course_id
-    course.save(course_path)
     if not course.code:
         problems.append("la edición no tiene código ([odoo.batch] code)")
     if not course.start_date:
         problems.append("la edición no tiene fecha de inicio (o no se reconoce su formato)")
     if not course.end_date:
         problems.append("la edición no tiene fecha de fin (o no se reconoce su formato)")
-    return csv_path, course, problems + validate(people), notes
+    return course, people, problems + validate(people), notes
+
+
+def course_folder(course: CourseInfo, base_dir: Path) -> Path:
+    return base_dir / safe_folder_name(course.name)
+
+
+def save_edition(course: CourseInfo, people: list[Person], base_dir: Path) -> Path:
+    """Escribe personas.csv y curso.json; devuelve la ruta de personas.csv."""
+    folder = course_folder(course, base_dir)
+    csv_path = write_csv(people, folder)
+    course_path = folder / COURSE_NAME
+    if course_path.exists():  # conserva lo que ya decidió `sync` (categoría, curso)
+        old = CourseInfo.load(course_path)
+        course.moodle_category_id, course.moodle_course_id = old.moodle_category_id, old.moodle_course_id
+    course.save(course_path)
+    return csv_path
+
+
+def export_edition(odoo: OdooClient, cfg: Config, edition: str, base_dir: Path,
+                   states: list[str] | None = None) -> tuple[Path, CourseInfo, list[str], list[str]]:
+    """Devuelve (personas.csv, datos del curso, problemas, notas informativas)."""
+    course, people, problems, notes = fetch_edition(odoo, cfg, edition, states)
+    return save_edition(course, people, base_dir), course, problems, notes

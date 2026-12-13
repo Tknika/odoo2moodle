@@ -1,6 +1,6 @@
 import pytest
 
-from odoo2moodle.moodle_client import MoodleClient, MoodleError
+from odoo2moodle.moodle_client import MoodleClient, MoodleError, clean_name, name_variants
 
 
 class FakeResponse:
@@ -55,3 +55,13 @@ def test_site_info_missing_but_token_valid():
     c.session.post = post
     with pytest.raises(PermissionError, match="le falta la función core_webservice_get_site_info"):
         c.check_functions()
+
+
+def test_clean_name_multilang():
+    mlang2 = "{mlang eu}Sareak{mlang}{mlang other}Redes{mlang}"
+    assert clean_name(mlang2) == "Redes"            # no hay 'es' -> 'other'
+    assert clean_name(mlang2, "eu") == "Sareak"
+    span = '<span lang="eu" class="multilang">Kaixo</span><span lang="es" class="multilang">Hola</span>'
+    assert clean_name(span) == "Hola"
+    assert clean_name("Sin idiomas") == "Sin idiomas"
+    assert {"Sareak", "Redes"} <= set(name_variants(mlang2))

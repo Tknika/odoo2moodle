@@ -18,7 +18,7 @@ from typing import Callable
 
 from .exporter import keep_highest_role
 from .models import ROLES, CourseInfo, Person
-from .moodle_client import MoodleClient, strip_tags
+from .moodle_client import MoodleClient, clean_name, name_variants
 from .normalize import area_variants, dni_is_valid, match_key
 
 DEFAULT_ROLE_IDS = {"gestor": 1, "profesor": 3, "alumno": 5}  # manager, editingteacher, student
@@ -123,6 +123,7 @@ class Syncer:
         self.role_ids = {**DEFAULT_ROLE_IDS, **cfg_moodle.get("roles", {})}
         self.managed_roles = set(self.role_ids.values())
         self.category_label = ""
+        self.lang = cfg_moodle.get("lang", "es")
 
     # ------------------------------------------------------------------------
     def sync(self, course: CourseInfo, people: list[Person], category: int | None = None) -> SyncResult:
@@ -200,32 +201,37 @@ class Syncer:
         return found[0] if found else None
 
     def _accept_existing(self, c: dict, course: CourseInfo) -> bool:
+        """Enseña el curso que ya existe. Si tiene el número de ID de la edición
+        se sigue directamente al plan (la confirmación es la de aplicarlo). Si
+        solo coincide el nombre corto, se pregunta antes."""
         ours = c.get("idnumber") == course_idnumber(course)
+        labels = {v: k for k, v in self.role_ids.items()}
         roles: dict[str, int] = {}
         for u in self.moodle.enrolled_users(c["id"]):
-            for r in u.get("roles") or [{"shortname": "(sin rol)"}]:
-                roles[r["shortname"]] = roles.get(r["shortname"], 0) + 1
-        print(f"\n⚠ El curso ya existe en Moodle:\n"
+            for r in u.get("roles") or [{"roleid": None, "shortname": "sin rol"}]:
+                name = labels.get(r.get("roleid")) or r.get("shortname", "?")
+                roles[name] = roles.get(name, 0) + 1
+        print(f"\nEl curso ya existe en Moodle:\n"
               f"    {c.get('fullname')}  (nombre corto: {c.get('shortname')}, nº ID: {c.get('idnumber') or '—'})\n"
               f"    {self.moodle.course_url(c['id'])}\n"
-              f"    categoría: {strip_tags(c.get('categoryname', ''))} | visible: {'sí' if c.get('visible') else 'no'}"
+              f"    categoría: {clean_name(c.get('categoryname', ''), self.lang)}"
+              f" | visible: {'sí' if c.get('visible') else 'no'}"
               f" | inicio: {_fmt_ts(c.get('startdate'))} | fin: {_fmt_ts(c.get('enddate'))}"
               f" | creado: {_fmt_ts(c.get('timecreated'))}\n"
-              f"    matriculados por rol: {roles or 'ninguno'}")
-        if not ours:
-            print(f"    ✘ Su número de ID no es '{course_idnumber(course)}': no lo ha creado odoo2moodle "
-                  "para esta edición (coincide el nombre corto).")
-            if self.assume_yes:
-                raise LookupError("Con --yes solo se reutiliza un curso con el número de ID de la edición.")
-        if self.dry_run:
-            print("    [dry-run] Se sincronizarían las matrículas en este curso.")
+              f"    matriculados ahora: "
+              + (", ".join(f"{n} {r}" for r, n in sorted(roles.items())) or "ninguno"))
+        if ours:
             return True
-        return (self.assume_yes and ours) or self.confirm("¿Sincronizar las matrículas en este curso?")
+        print(f"    ⚠ Su número de ID no es '{course_idnumber(course)}': no lo ha creado odoo2moodle "
+              "para esta edición (coincide el nombre corto).")
+        if self.assume_yes:
+            raise LookupError("Con --yes solo se reutiliza un curso con el número de ID de la edición.")
+        return self.dry_run or self.confirm("¿Usar este curso para la edición?")
 
     def _resolve_category(self, course: CourseInfo, given: int | None) -> int:
         cats = self.moodle.categories()
         by_id = {c["id"]: c for c in cats}
-        path = lambda c: " / ".join(strip_tags(by_id[int(i)]["name"])
+        path = lambda c: " / ".join(clean_name(by_id[int(i)]["name"], self.lang)
                                     for i in c["path"].strip("/").split("/") if int(i) in by_id)
         for cid, origin in ((given, "--category"), (course.moodle_category_id, "curso.json")):
             if cid:
@@ -235,7 +241,7 @@ class Syncer:
                 print(f"Categoría ({origin}): {self.category_label}")
                 return cid
         keys = {match_key(v) for v in area_variants(course.area)}
-        parents = [c for c in cats if match_key(strip_tags(c["name"])) in keys]
+        parents = [c for c in cats if keys & {match_key(v) for v in name_variants(c["name"])}]
         if parents:
             ids = {p["id"] for p in parents}
             options = [c for c in cats if ids & {int(i) for i in c["path"].strip("/").split("/")}]
@@ -333,7 +339,7 @@ class Syncer:
                 to_enrol[up.person.rol] += 1
             elif self._roles(e) & self.managed_roles != {want}:
                 changes += 1
-        print("\n== Plan" + (" [DRY-RUN: no se modifica nada]" if self.dry_run else ""))
+        print("\n== Plan" + (" [SOLO PLAN: no se modifica nada]" if self.dry_run else ""))
         if not existing:
             print(f"  · Crear el curso '{course.name}' (nº ID {course_idnumber(course)}) en la categoría "
                   f"'{self.category_label}' ({category_id}), {'visible' if self.cfg.get('course_visible', True) else 'oculto'}, "

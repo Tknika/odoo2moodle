@@ -1,4 +1,5 @@
-"""CLI: odoo2moodle {credentials,search,export,sync,run} (+ discover, de mantenimiento)"""
+"""CLI: odoo2moodle {credentials,search,export,sync,run} (+ discover, de mantenimiento).
+Sin parámetros arranca el modo interactivo."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +8,8 @@ from pathlib import Path
 
 from . import credentials
 from .config import load_config
-from .exporter import COURSE_NAME, CSV_NAME, export_edition, read_csv
+from .exporter import COURSE_NAME, CSV_NAME, export_edition, find_editions, read_csv
+from .interactive import print_editions, run_interactive
 from .models import CourseInfo
 from .syncer import EmailPolicy, Syncer, write_report
 
@@ -30,22 +32,11 @@ def _moodle(cfg):
 
 def cmd_search(args, cfg):
     """Busca ediciones por nombre y muestra cuántas solicitudes tiene cada una por estado."""
-    o = cfg.odoo
-    odoo = _odoo(cfg)
-    editions = odoo.search_read(o["edition_model"], [("name", "ilike", args.text)], ["id", "name"],
-                                order="id desc")
+    editions = find_editions(_odoo(cfg), cfg, args.text)
     if not editions:
         print(f"Ninguna edición contiene '{args.text}'")
         return 1
-    counts: dict[int, dict[str, int]] = {e["id"]: {} for e in editions}
-    for r in odoo.search_read(o["admission_model"], [(o["edition_field"], "in", list(counts))],
-                              [o["edition_field"], o["state_field"]]):
-        c = counts[r[o["edition_field"]][0]]
-        c[r[o["state_field"]]] = c.get(r[o["state_field"]], 0) + 1
-    print(f"{'ID':>6}  {'Edición':50} Solicitudes por estado")
-    for e in editions:
-        states = "  ".join(f"{k}:{v}" for k, v in sorted(counts[e["id"]].items())) or "—"
-        print(f"{e['id']:>6}  {e['name'][:50]:50} {states}")
+    print_editions(editions)
     return 0
 
 
@@ -82,8 +73,10 @@ def cmd_export(args, cfg):
     return csv_path, course
 
 
-def cmd_sync(args, cfg, folder: Path | None = None):
-    folder = folder or Path(args.folder)
+def sync_folder(cfg, folder: Path, *, apply: bool, yes: bool = False, category: int | None = None,
+                email_policy: EmailPolicy = EmailPolicy.OVERWRITE, moodle=None) -> int:
+    """Sin apply solo enseña el plan. Con apply lo enseña, pide confirmación
+    (salvo yes) y lo aplica."""
     if folder.is_file():
         folder = folder.parent
     course_path, csv_path = folder / COURSE_NAME, folder / CSV_NAME
@@ -91,12 +84,16 @@ def cmd_sync(args, cfg, folder: Path | None = None):
         raise LookupError(f"En '{folder}' no están {COURSE_NAME} y {CSV_NAME}: ejecuta antes `export`")
     course, people = CourseInfo.load(course_path), read_csv(csv_path)
     print(f"Sincronizando '{course.name}' ({len(people)} filas en {CSV_NAME})"
-          + (" [DRY-RUN: no se modifica nada]" if args.dry_run else ""))
-    syncer = Syncer(_moodle(cfg), cfg.moodle, dry_run=args.dry_run, assume_yes=args.yes,
-                    email_policy=EmailPolicy(args.on_email_mismatch))
-    result = syncer.sync(course, people, args.category)
-    if not result.applied:
+          + ("" if apply else " [SOLO PLAN: no se modifica nada]"))
+    syncer = Syncer(moodle or _moodle(cfg), cfg.moodle, dry_run=not apply, assume_yes=yes,
+                    email_policy=email_policy)
+    result = syncer.sync(course, people, category)
+    if not apply:
+        print(f"\nPara aplicarlo: odoo2moodle sync \"{folder}\" --apply")
         return 0
+    if not result.applied:
+        print("Cancelado. No se ha modificado nada en Moodle.")
+        return 1
     course.moodle_course_id, course.moodle_category_id = result.course_id, result.category_id
     course.save(course_path)
     print(f"\nInforme: {write_report(result, folder)}")
@@ -107,17 +104,22 @@ def cmd_sync(args, cfg, folder: Path | None = None):
     return 0 if result.ok else 2
 
 
+def cmd_sync(args, cfg, folder: Path | None = None):
+    return sync_folder(cfg, folder or Path(args.folder), apply=args.apply, yes=args.yes,
+                       category=args.category, email_policy=EmailPolicy(args.on_email_mismatch))
+
+
 def cmd_run(args, cfg):
     csv_path, _ = cmd_export(args, cfg)
     print()
     return cmd_sync(args, cfg, csv_path.parent)
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(prog="odoo2moodle")
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="odoo2moodle", description="Sin parámetros: modo interactivo.")
     p.add_argument("-c", "--config", default="config.toml")
     # `discover` existe pero no se anuncia: es una herramienta de mantenimiento (ver README)
-    sub = p.add_subparsers(dest="cmd", required=True, metavar="{credentials,search,export,sync,run}")
+    sub = p.add_subparsers(dest="cmd", metavar="{credentials,search,export,sync,run}")
 
     c = sub.add_parser("credentials", help="Guardar secretos en el llavero del sistema")
     c.add_argument("which", nargs="?", choices=["odoo", "moodle"], help="solo uno de los dos")
@@ -131,21 +133,26 @@ def main(argv=None):
                                              "(por defecto el de config.toml, 'done'). Ej.: --state draft")
 
     sync_opts = argparse.ArgumentParser(add_help=False)
-    sync_opts.add_argument("--category", type=int, help="ID de la categoría de Moodle (si no, se elige de una lista)")
-    sync_opts.add_argument("--dry-run", action="store_true", help="Enseña el plan sin modificar Moodle")
+    sync_opts.add_argument("--apply", action="store_true",
+                           help="Aplicar los cambios en Moodle (sin esto solo se enseña el plan)")
     sync_opts.add_argument("--yes", action="store_true",
-                           help="No preguntar (para automatizar). Solo reutiliza un curso con el nº ID de la edición")
+                           help="Con --apply, no preguntar (para automatizar). Solo reutiliza un curso "
+                                "con el nº ID de la edición")
+    sync_opts.add_argument("--category", type=int, help="ID de la categoría de Moodle (si no, se elige de una lista)")
     sync_opts.add_argument("--on-email-mismatch", choices=[e.value for e in EmailPolicy], default="overwrite",
                            help="Si el email de Moodle no coincide con el de Odoo (por defecto: overwrite)")
 
     e = sub.add_parser("export", parents=[export_opts], help="Odoo -> carpeta/{curso.json,personas.csv}")
     e.add_argument("edition", help="ID (el número id= de la URL de Odoo) o nombre exacto de la edición")
-    s = sub.add_parser("sync", parents=[sync_opts], help="carpeta del curso -> Moodle")
+    s = sub.add_parser("sync", parents=[sync_opts], help="carpeta del curso -> plan de Moodle (--apply: aplicarlo)")
     s.add_argument("folder", help="Carpeta del curso (la que crea export)")
     r = sub.add_parser("run", parents=[sync_opts, export_opts], help="export + sync")
     r.add_argument("edition")
+    return p
 
-    args = p.parse_args(argv)
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     if args.cmd == "credentials":
         return credentials.prompt_and_store(args.which)
     try:
@@ -153,10 +160,16 @@ def main(argv=None):
     except FileNotFoundError as e:
         print(f"✘ {e}", file=sys.stderr)
         return 1
-    handler = {"search": cmd_search, "discover": cmd_discover, "export": cmd_export,
-               "sync": cmd_sync, "run": cmd_run}[args.cmd]
     try:
-        rc = handler(args, cfg)
+        if args.cmd is None:
+            rc = run_interactive(cfg, _odoo, sync_folder, PROJECT_ROOT)
+        else:
+            handler = {"search": cmd_search, "discover": cmd_discover, "export": cmd_export,
+                       "sync": cmd_sync, "run": cmd_run}[args.cmd]
+            rc = handler(args, cfg)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelado.", file=sys.stderr)
+        return 130
     except (LookupError, ValueError, PermissionError, RuntimeError) as e:
         print(f"\n✘ {e}", file=sys.stderr)
         return 1

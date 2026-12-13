@@ -53,6 +53,32 @@ def strip_tags(text: str) -> str:
     return re.sub(r"<[^>]+>", "", text or "").strip()
 
 
+# Textos multilingües de Moodle: filtro multilang2 ({mlang eu}…{mlang}) y
+# filtro multilang clásico (<span lang="eu" class="multilang">…</span>).
+_MLANG2 = re.compile(r"\{mlang\s+([\w-]+)\}(.*?)\{mlang\}", re.S | re.I)
+_MLANG = re.compile(r'<span[^>]*\blang="([\w-]+)"[^>]*class="multilang"[^>]*>(.*?)</span>', re.S | re.I)
+
+
+def lang_variants(text: str) -> dict[str, str]:
+    """{'eu': 'Sareak…', 'other': 'Redes…'}; {} si no es multilingüe."""
+    found = _MLANG2.findall(text or "") or _MLANG.findall(text or "")
+    return {lang.lower(): strip_tags(t) for lang, t in found}
+
+
+def clean_name(text: str, lang: str = "es") -> str:
+    """Nombre legible en un idioma: el pedido, si no 'other' (el de por defecto),
+    si no el primero. Un texto sin marcas de idioma se devuelve tal cual."""
+    variants = lang_variants(text)
+    if not variants:
+        return strip_tags(text)
+    return variants.get(lang) or variants.get("other") or next(iter(variants.values()))
+
+
+def name_variants(text: str) -> list[str]:
+    """Todas las formas de un nombre, para compararlo con el Área de Odoo."""
+    return [*lang_variants(text).values(), strip_tags(_MLANG2.sub(r"\2 ", text or ""))]
+
+
 class MoodleClient:
     def __init__(self, url: str, token: str, verify_tls: bool = True):
         self.url = url.rstrip("/")
