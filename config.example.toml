@@ -1,0 +1,56 @@
+# Copia este fichero a config.toml y rellénalo. NO pongas aquí contraseñas ni
+# secretos: se guardan en el llavero del sistema con `odoo2moodle credentials`.
+
+[odoo]
+url = "https://<servidor-odoo>"
+db = ""                 # vacío = intentar averiguarla automáticamente
+username = ""           # tu email de login en Odoo
+admission_model = "op.admission"   # vista "Solicitudes"
+edition_model = "op.batch"         # una "edición" de un curso
+edition_field = "batch_id"         # campo de op.admission que apunta a la edición
+state_field = "state"
+state_done = "done"                # valor técnico de "Hecho"
+lang = "es_ES"                      # idioma de las etiquetas en `discover`
+
+# Alumnos: columna de personas.csv -> campo técnico en op.admission.
+# Los campos many2one (p. ej. el centro) se exportan como texto, no como ID.
+[odoo.fields]
+first_name = "name"                # etiqueta "First Name" / "Nombre"
+middle_name = ""                   # los dos apellidos van en last_name
+last_name = "last_name"
+center = "student_center"           # "Center" / "Centro" (many2one -> se exporta el nombre)
+mobile = "mobile"
+email = "email"
+dni = "vat"                        # "TIN" en inglés = "NIF" en castellano
+application_date = "application_date"
+
+# Edición (op.batch). Usa `odoo2moodle discover` para averiguar los nombres.
+[odoo.batch]
+code = "code"                      # "Código"
+area = "batch_code_area"           # "Área" (selection: se exporta la etiqueta)
+start_date = "start_date"
+end_date = "batch_end_date_odt"    # es de texto: se aceptan AAAA-MM-DD y DD/MM/AAAA
+teachers = "batch_faculty_ids"     # pestaña "Profesores" -> op.batch.faculty
+teachers_link = "faculty_id"       #   y de ahí a la persona (op.faculty)
+manager = "op_administrator_ids"   # pestaña "Permisos" -> op.batch.administrator
+manager_link = "user_id"           #   y de ahí a la persona (res.users). Será el gestor en Moodle.
+
+# Campos de la persona (op.faculty). Sin `dni` no se exportan.
+[odoo.teacher_fields]
+first_name = "name"
+last_name = "last_name"
+email = "email"
+dni = "vat"                        # "NIF"
+mobile = "mobile"
+
+# Campos de la persona de "Permisos" (res.users).
+[odoo.manager_fields]
+first_name = "name"
+last_name = "last_name"
+email = "email"
+dni = "vat"                        # "NIF"
+mobile = "mobile"
+
+[moodle]
+url = "https://<servidor-moodle>"
+course_visible = true              # visible al crearlo (false = oculto)
